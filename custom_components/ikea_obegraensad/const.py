@@ -34,3 +34,19 @@ SERVICE_SEND_MESSAGE = "send_message"
 SERVICE_CLEAR_MESSAGE = "clear_message"
 SERVICE_FIELD_TEXT = "text"
 SERVICE_FIELD_MINUTES = "minutes"
+
+# Camera feature (live panel image)
+PANEL_SIZE = 16
+TOTAL_PIXELS = PANEL_SIZE * PANEL_SIZE  # 256
+
+# Image geometry: a rectangular grid whose cells match the physical LED pitch
+# — 0.78125" on one axis, 1.1875" on the other (aspect 27:40). The device's
+# rotation value decides which axis is horizontal: rotation 0/2 = portrait
+# (27x40 cells), rotation 1/3 = landscape (40x27 cells).
+CAMERA_CELL_W = 27   # px per cell on the 0.78125" (short-pitch) axis
+CAMERA_CELL_H = 40   # px per cell on the 1.1875" (long-pitch) axis
+LED_DOT_FRACTION = 0.64  # 0.5" dot / 0.78125" short pitch
+# The LED is a fixed 0.5" square, so its pixel size is the same in both
+# orientations: 0.64 * the 27 px that represents the short pitch (17 px).
+CAMERA_DOT_SIZE = round(CAMERA_CELL_W * LED_DOT_FRACTION)
+CAMERA_JPEG_QUALITY = 85

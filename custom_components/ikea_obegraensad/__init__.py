@@ -23,6 +23,7 @@ PLATFORMS: list[Platform] = [
     Platform.NUMBER,
     Platform.DATETIME,
     Platform.SENSOR,
+    Platform.CAMERA,
 ]
 
 

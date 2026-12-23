@@ -22,6 +22,7 @@ The IKEA OBEGRÄNSAD LED Control integration enables seamless integration of mod
 - **Device Management**: Plugin selection and rotation control
 - **Schedule Monitoring**: Track active schedules and their status
 - **Message Display**: Show a custom text message on the panel for a set duration, with automatic clearing (survives Home Assistant restarts)
+- **Live Panel View**: A camera entity that shows a live image of the panel's current frame
 - **Local Communication**: No cloud dependency, works entirely on your local network
 
 ## Supported Entities
@@ -62,6 +63,10 @@ Home Assistant restart.
 
 Alternatively, the `ikea_obegraensad.send_message` and `clear_message` services
 send or clear a message in a single action (see [Usage Examples](#usage-examples)).
+
+### Camera Entity
+
+- **IKEA OBEGRÄNSAD Panel**: A camera entity that renders the 16×16 LED panel as an image. A live stream appears automatically on the dashboard. The image follows the panel's rotation setting — portrait for rotation 0/2, landscape for 1/3.
 
 ## Prerequisites
 
@@ -210,6 +215,17 @@ service: ikea_obegraensad.clear_message
 
 `minutes` is optional and defaults to 5. Add a `device_id` field to target a
 specific panel when more than one is configured.
+
+### Camera Snapshot
+
+```yaml
+# Save a snapshot of the panel's current frame
+service: camera.snapshot
+target:
+  entity_id: camera.ikea_obegraensad_panel
+data:
+  filename: /config/www/obegraensad.jpg
+```
 
 ### Automation Example
 

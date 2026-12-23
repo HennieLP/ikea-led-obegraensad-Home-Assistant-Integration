@@ -29,6 +29,7 @@ from .const import (
     MESSAGE_ID,
     MESSAGE_REMAINING_UPDATE_INTERVAL,
     MIN_MESSAGE_MINUTES,
+    TOTAL_PIXELS,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -83,10 +84,28 @@ class IkeaLedCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._clear_cancel: Callable[[], None] | None = None
         self._tick_cancel: Callable[[], None] | None = None
 
+        # Camera feature: the most recent 256-byte live frame from the device's
+        # /ws socket (one grayscale byte per pixel, index = y * PANEL_SIZE + x).
+        self._last_frame: bytes | None = None
+        # Set every time a new (different) frame arrives; the camera's MJPEG
+        # stream awaits it so it pushes frames the moment they arrive instead of
+        # polling on a timer.
+        self._frame_event: asyncio.Event = asyncio.Event()
+
     @property
     def ws_connected(self) -> bool:
         """Return whether the WebSocket is currently open."""
         return self._ws is not None and not self._ws.closed
+
+    @property
+    def last_frame(self) -> bytes | None:
+        """Return the latest live frame, or None before the first one arrives."""
+        return self._last_frame
+
+    @property
+    def frame_event(self) -> asyncio.Event:
+        """Return the event set whenever a new live frame arrives."""
+        return self._frame_event
 
     async def _async_update_data(self) -> dict[str, Any]:
         """Fetch the full state over HTTP (first refresh and fallback polling)."""
@@ -137,6 +156,15 @@ class IkeaLedCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     def _handle_ws_message(self, message: str | bytes) -> None:
         """Merge the state fields of an incoming message into the coordinator data."""
+        # The device pushes a 256-byte binary frame whenever the presented frame
+        # changes; keep the latest one for the camera entity.
+        if isinstance(message, (bytes, bytearray)):
+            if len(message) == TOTAL_PIXELS:
+                new_frame = bytes(message)
+                if new_frame != self._last_frame:
+                    self._last_frame = new_frame
+                    self._frame_event.set()
+            return
         try:
             data = json.loads(message)
         except ValueError:
