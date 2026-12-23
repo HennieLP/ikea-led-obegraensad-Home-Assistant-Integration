@@ -4,17 +4,33 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from datetime import timedelta
+import math
+from collections.abc import Callable
+from datetime import datetime, timedelta
 from typing import Any
 
 import aiohttp
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.event import async_call_later, async_track_time_interval
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
+from homeassistant.util import dt as dt_util
 
-from .const import DEFAULT_UPDATE_INTERVAL, DOMAIN
+from .const import (
+    CONF_MESSAGE_CLEAR_AT,
+    CONF_MESSAGE_MINUTES,
+    CONF_MESSAGE_TEXT,
+    DEFAULT_MESSAGE_MINUTES,
+    DEFAULT_UPDATE_INTERVAL,
+    DOMAIN,
+    MAX_MESSAGE_MINUTES,
+    MESSAGE_ID,
+    MESSAGE_REMAINING_UPDATE_INTERVAL,
+    MIN_MESSAGE_MINUTES,
+    TOTAL_PIXELS,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -55,10 +71,41 @@ class IkeaLedCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._ws: aiohttp.ClientWebSocketResponse | None = None
         self._ws_task: asyncio.Task[None] | None = None
 
+        # Message feature state. The draft text/minutes and the active "clear at"
+        # deadline are persisted in the config entry so they survive a reboot.
+        self._message_text = str(config_entry.data.get(CONF_MESSAGE_TEXT, ""))
+        self._message_minutes = int(
+            config_entry.data.get(CONF_MESSAGE_MINUTES, DEFAULT_MESSAGE_MINUTES)
+        )
+        raw_clear_at = config_entry.data.get(CONF_MESSAGE_CLEAR_AT)
+        self._message_clear_at = (
+            dt_util.parse_datetime(raw_clear_at) if raw_clear_at else None
+        )
+        self._clear_cancel: Callable[[], None] | None = None
+        self._tick_cancel: Callable[[], None] | None = None
+
+        # Camera feature: the most recent 256-byte live frame from the device's
+        # /ws socket (one grayscale byte per pixel, index = y * PANEL_SIZE + x).
+        self._last_frame: bytes | None = None
+        # Set every time a new (different) frame arrives; the camera's MJPEG
+        # stream awaits it so it pushes frames the moment they arrive instead of
+        # polling on a timer.
+        self._frame_event: asyncio.Event = asyncio.Event()
+
     @property
     def ws_connected(self) -> bool:
         """Return whether the WebSocket is currently open."""
         return self._ws is not None and not self._ws.closed
+
+    @property
+    def last_frame(self) -> bytes | None:
+        """Return the latest live frame, or None before the first one arrives."""
+        return self._last_frame
+
+    @property
+    def frame_event(self) -> asyncio.Event:
+        """Return the event set whenever a new live frame arrives."""
+        return self._frame_event
 
     async def _async_update_data(self) -> dict[str, Any]:
         """Fetch the full state over HTTP (first refresh and fallback polling)."""
@@ -109,6 +156,15 @@ class IkeaLedCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     def _handle_ws_message(self, message: str | bytes) -> None:
         """Merge the state fields of an incoming message into the coordinator data."""
+        # The device pushes a 256-byte binary frame whenever the presented frame
+        # changes; keep the latest one for the camera entity.
+        if isinstance(message, (bytes, bytearray)):
+            if len(message) == TOTAL_PIXELS:
+                new_frame = bytes(message)
+                if new_frame != self._last_frame:
+                    self._last_frame = new_frame
+                    self._frame_event.set()
+            return
         try:
             data = json.loads(message)
         except ValueError:
@@ -184,8 +240,159 @@ class IkeaLedCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if not self.ws_connected:
             await self.async_request_refresh()
 
+    # Message feature
+
+    @property
+    def message_text(self) -> str:
+        """Return the current (draft) message text."""
+        return self._message_text
+
+    @property
+    def message_minutes(self) -> int:
+        """Return the current (draft) message duration in minutes."""
+        return self._message_minutes
+
+    @property
+    def message_clear_at(self) -> datetime | None:
+        """Return when the active message is cleared, or None when idle."""
+        return self._message_clear_at
+
+    def set_message_text(self, value: str) -> None:
+        """Update the draft text and persist it (does not send to the device)."""
+        value = value[:255]
+        if value == self._message_text:
+            return
+        self._message_text = value
+        self._persist_message_state()
+
+    def set_message_minutes(self, value: int) -> None:
+        """Update the draft duration and persist it (does not send to the device)."""
+        value = max(MIN_MESSAGE_MINUTES, min(MAX_MESSAGE_MINUTES, int(value)))
+        if value == self._message_minutes:
+            return
+        self._message_minutes = value
+        self._persist_message_state()
+
+    @property
+    def message_remaining_seconds(self) -> float:
+        """Return the seconds until the active message clears (0 when idle)."""
+        if self._message_clear_at is None:
+            return 0.0
+        return max(0.0, (self._message_clear_at - dt_util.now()).total_seconds())
+
+    async def async_set_message(self, text: str, minutes: int) -> None:
+        """Send a message that loops until HA clears it after `minutes` minutes."""
+        text = text.strip()[:255]
+        if not text:
+            raise HomeAssistantError("Message text must not be empty")
+        if not MIN_MESSAGE_MINUTES <= minutes <= MAX_MESSAGE_MINUTES:
+            raise HomeAssistantError(
+                f"Duration must be between {MIN_MESSAGE_MINUTES} and "
+                f"{MAX_MESSAGE_MINUTES} minutes"
+            )
+
+        # The device scrolls once per minute; repeat=-1 makes it loop until removed.
+        await self._async_http(
+            "GET", "message", {"text": text, "repeat": -1, "id": MESSAGE_ID}
+        )
+
+        self._message_text = text
+        self._message_minutes = minutes
+        clear_at = dt_util.now() + timedelta(minutes=minutes)
+        self._arm_clear(clear_at)
+        self._persist_message_state()
+        self._notify_message_changed()
+
+    async def async_clear_message(self) -> None:
+        """Remove the active message from the device and reset the bookkeeping."""
+        self._cancel_clear()
+        self._stop_tick()
+        self._message_clear_at = None
+        try:
+            await self._async_http("GET", "removemessage", {"id": MESSAGE_ID})
+        finally:
+            self._persist_message_state()
+            self._notify_message_changed()
+
+    async def async_restore_message_timer(self) -> None:
+        """Re-arm the clear timer after a reboot (called once at setup)."""
+        clear_at = self._message_clear_at
+        if clear_at is not None and dt_util.now() >= clear_at:
+            # HA was down past the deadline; the device kept looping, so stop it now.
+            _LOGGER.debug("Message deadline %s already passed; clearing", clear_at)
+            await self.async_clear_message()
+            return
+        if clear_at is not None:
+            self._arm_clear(clear_at)
+        self._notify_message_changed()
+
+    async def _clear_message(self, *_args: Any) -> None:
+        """Timer callback that fires when the deadline is reached."""
+        _LOGGER.debug("Message deadline reached; clearing from device")
+        await self.async_clear_message()
+
+    def _arm_clear(self, clear_at: datetime) -> None:
+        """(Re)schedule the clear timer for the given absolute deadline."""
+        self._cancel_clear()
+        self._message_clear_at = clear_at
+        delay = max(0.0, (clear_at - dt_util.now()).total_seconds())
+        self._clear_cancel = async_call_later(self.hass, delay, self._clear_message)
+        self._start_tick()
+
+    def _cancel_clear(self) -> None:
+        """Cancel the clear timer if it is armed."""
+        if self._clear_cancel is not None:
+            self._clear_cancel()
+            self._clear_cancel = None
+
+    def _start_tick(self) -> None:
+        """Refresh the countdown sensor periodically while a message is active."""
+        if self._tick_cancel is None:
+            self._tick_cancel = async_track_time_interval(
+                self.hass,
+                self._on_message_tick,
+                timedelta(seconds=MESSAGE_REMAINING_UPDATE_INTERVAL),
+            )
+
+    def _stop_tick(self) -> None:
+        """Stop the countdown refresh."""
+        if self._tick_cancel is not None:
+            self._tick_cancel()
+            self._tick_cancel = None
+
+    @callback
+    def _on_message_tick(self, _now: datetime) -> None:
+        """Refresh the remaining-countdown state."""
+        self._notify_message_changed()
+
+    @callback
+    def _notify_message_changed(self) -> None:
+        """Push the message state into the coordinator data so entities update."""
+        self.async_set_updated_data({**(self.data or {}), **self._message_state()})
+
+    def _message_state(self) -> dict[str, Any]:
+        """Return the message state to merge into the coordinator data."""
+        remaining = self.message_remaining_seconds
+        return {
+            "message_clear_at": self._message_clear_at,
+            "message_remaining": math.ceil(remaining / 60),
+        }
+
+    def _persist_message_state(self) -> None:
+        """Write the message state into the config entry data (survives reboot)."""
+        data = dict(self.config_entry.data)
+        data[CONF_MESSAGE_TEXT] = self._message_text
+        data[CONF_MESSAGE_MINUTES] = self._message_minutes
+        if self._message_clear_at is not None:
+            data[CONF_MESSAGE_CLEAR_AT] = self._message_clear_at.isoformat()
+        else:
+            data.pop(CONF_MESSAGE_CLEAR_AT, None)
+        self.hass.config_entries.async_update_entry(self.config_entry, data=data)
+
     async def async_shutdown(self) -> None:
         """Stop the WebSocket task and close the connection."""
+        self._cancel_clear()
+        self._stop_tick()
         if self._ws_task is not None:
             self._ws_task.cancel()
             self._ws_task = None

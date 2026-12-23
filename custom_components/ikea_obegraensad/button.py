@@ -18,7 +18,13 @@ async def async_setup_entry(
 ) -> None:
     """Set up the IKEA OBEGRÄNSAD LED button platform."""
     coordinator = hass.data[DOMAIN][entry.entry_id]
-    async_add_entities([IkeaLedRotateButton(coordinator, entry)])
+    async_add_entities(
+        [
+            IkeaLedRotateButton(coordinator, entry),
+            IkeaLedSendMessageButton(coordinator, entry),
+            IkeaLedClearMessageButton(coordinator, entry),
+        ]
+    )
 
 
 class IkeaLedRotateButton(IkeaLedEntity, ButtonEntity):
@@ -34,3 +40,37 @@ class IkeaLedRotateButton(IkeaLedEntity, ButtonEntity):
     async def async_press(self) -> None:
         """Handle the button press."""
         await self.coordinator.async_rotate("right")
+
+
+class IkeaLedSendMessageButton(IkeaLedEntity, ButtonEntity):
+    """Button that sends the current text for the chosen number of minutes."""
+
+    _attr_name = "IKEA OBEGRÄNSAD Send Message"
+    _attr_icon = "mdi:send"
+    _attr_entity_registry_enabled_default = False
+
+    def __init__(self, coordinator: IkeaLedCoordinator, entry: ConfigEntry) -> None:
+        """Initialize the send-message button."""
+        super().__init__(coordinator, entry, "send_message")
+
+    async def async_press(self) -> None:
+        """Send the draft text with the draft duration to the display."""
+        await self.coordinator.async_set_message(
+            self.coordinator.message_text,
+            self.coordinator.message_minutes,
+        )
+
+
+class IkeaLedClearMessageButton(IkeaLedEntity, ButtonEntity):
+    """Button that removes the active message before its deadline."""
+
+    _attr_name = "IKEA OBEGRÄNSAD Clear Message"
+    _attr_icon = "mdi:message-remove"
+
+    def __init__(self, coordinator: IkeaLedCoordinator, entry: ConfigEntry) -> None:
+        """Initialize the clear-message button."""
+        super().__init__(coordinator, entry, "clear_message")
+
+    async def async_press(self) -> None:
+        """Remove the active message from the display."""
+        await self.coordinator.async_clear_message()
