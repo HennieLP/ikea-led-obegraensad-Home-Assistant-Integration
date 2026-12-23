@@ -1,6 +1,7 @@
 """Camera platform for IKEA OBEGRÄNSAD LED Control."""
 from __future__ import annotations
 
+import asyncio
 import io
 
 from aiohttp import web
@@ -19,6 +20,7 @@ from .const import (
     CAMERA_DOT_SIZE,
     CAMERA_JPEG_QUALITY,
     DOMAIN,
+    MJPEG_REPEAT_DELAY,
     PANEL_SIZE,
 )
 from .coordinator import IkeaLedCoordinator
@@ -144,8 +146,18 @@ class IkeaObegraensadCamera(Camera):
             if jpeg is None:
                 break
             await self._write_mjpeg_frame(response, jpeg)
-            await self.coordinator.frame_event.wait()
-            self.coordinator.frame_event.clear()
+            try:
+                await asyncio.wait_for(
+                    self.coordinator.frame_event.wait(), timeout=MJPEG_REPEAT_DELAY
+                )
+                self.coordinator.frame_event.clear()
+            except asyncio.TimeoutError:
+                # Chrome shows the previous frame, so a lone frame followed by
+                # silence (the clock at a switch or minute rollover) is never
+                # displayed. Repeat it once so the browser actually shows it.
+                await self._write_mjpeg_frame(response, jpeg)
+                await self.coordinator.frame_event.wait()
+                self.coordinator.frame_event.clear()
 
         return response
 

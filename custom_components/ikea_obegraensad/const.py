@@ -50,3 +50,8 @@ LED_DOT_FRACTION = 0.64  # 0.5" dot / 0.78125" short pitch
 # orientations: 0.64 * the 27 px that represents the short pitch (17 px).
 CAMERA_DOT_SIZE = round(CAMERA_CELL_W * LED_DOT_FRACTION)
 CAMERA_JPEG_QUALITY = 85
+# Seconds to wait for the next frame before re-sending the current one. Chrome's
+# MJPEG decoder shows the previous frame, so a single frame followed by silence
+# (e.g. the clock at a plugin switch or minute rollover) would otherwise be
+# invisible; repeating it once makes the browser display it.
+MJPEG_REPEAT_DELAY = 0.4
