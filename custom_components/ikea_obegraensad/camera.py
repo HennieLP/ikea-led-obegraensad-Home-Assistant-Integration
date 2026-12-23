@@ -35,6 +35,23 @@ _ROTATION_TRANSPOSE: dict[int, Image.Transpose | None] = {
 }
 
 
+# The panel drives its LEDs with linear PWM, so a frame byte is a linear light
+# fraction (128 = 50% light). The camera image is read back as sRGB by the
+# browser/HA frontend, so encode the linear value first — otherwise mid-brightness
+# pixels look darker than the real panel. This is the same mapping as the web UI
+# preview (led-matrix.tsx linearToSrgb).
+def _linear_to_srgb(value: int) -> int:
+    x = value / 255.0
+    if x <= 0.0031308:
+        srgb = 12.92 * x
+    else:
+        srgb = 1.055 * (x ** (1 / 2.4)) - 0.055
+    return round(srgb * 255.0)
+
+
+_SRGB_LUT = [_linear_to_srgb(v) for v in range(256)]
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
     entry: ConfigEntry,
@@ -95,6 +112,9 @@ class IkeaObegraensadCamera(Camera):
             return _encode_jpeg(Image.new("L", size, 24))
 
         image = Image.frombytes("L", (PANEL_SIZE, PANEL_SIZE), frame)
+        # frame stores linear PWM brightness; encode to sRGB so the JPEG matches
+        # the real panel's light output when displayed
+        image = image.point(_SRGB_LUT)
         rotation = self._rotation
         transpose = _ROTATION_TRANSPOSE.get(rotation)
         if transpose is not None:
