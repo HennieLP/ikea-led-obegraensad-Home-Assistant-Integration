@@ -21,6 +21,7 @@ The IKEA OBEGRÄNSAD LED Control integration enables seamless integration of mod
 - **Multiple Entity Types**: Light, select, button and switch
 - **Device Management**: Plugin selection and rotation control
 - **Schedule Monitoring**: Track active schedules and their status
+- **Message Display**: Show a custom text message on the panel for a set duration, with automatic clearing (survives Home Assistant restarts)
 - **Local Communication**: No cloud dependency, works entirely on your local network
 
 ## Supported Entities
@@ -45,6 +46,22 @@ This integration creates the following entities in Home Assistant:
 ### Switch Entity
 
 - **Schedule Switch**: Start or stop the schedule stored on the device (set one up in the device's web interface first)
+
+### Message Display
+
+Show a scrolling text message on the panel for a chosen number of minutes. The
+integration (not the device) tracks when to clear it, so the message survives a
+Home Assistant restart.
+
+- **Message** (`text`): The message text to show (draft; nothing is sent until you press Send)
+- **Message Minutes** (`number`): How many minutes the message is shown (1–1440)
+- **Send Message** (`button`): Sends the text with the chosen duration to the panel
+- **Clear Message** (`button`): Removes the active message before its deadline
+- **Message Clear At** (`datetime`): When the active message will be cleared (read-only)
+- **Message Remaining** (`sensor`): Whole minutes remaining until the message clears
+
+Alternatively, the `ikea_obegraensad.send_message` and `clear_message` services
+send or clear a message in a single action (see [Usage Examples](#usage-examples)).
 
 ## Prerequisites
 
@@ -149,6 +166,51 @@ target:
   entity_id: switch.ikea_obegraensad_schedule
 ```
 
+### Message Display
+
+```yaml
+# Show a message for 30 minutes
+service: text.set_value
+target:
+  entity_id: text.ikea_obegraensad_message
+data:
+  value: "Welcome home!"
+
+service: number.set_value
+target:
+  entity_id: number.ikea_obegraensad_message_minutes
+data:
+  value: 30
+
+service: button.press
+target:
+  entity_id: button.ikea_obegraensad_send_message
+
+# Remove the message early
+service: button.press
+target:
+  entity_id: button.ikea_obegraensad_clear_message
+```
+
+### Message Display Services
+
+A single action sends a message in one call — no need to set the text and
+minutes entities first:
+
+```yaml
+# Show a message for 10 minutes
+service: ikea_obegraensad.send_message
+data:
+  text: "Welcome home!"
+  minutes: 10
+
+# Remove the message early
+service: ikea_obegraensad.clear_message
+```
+
+`minutes` is optional and defaults to 5. Add a `device_id` field to target a
+specific panel when more than one is configured.
+
 ### Automation Example
 
 ```yaml
@@ -190,6 +252,8 @@ The integration communicates with your device using these endpoints:
 
 - **HTTP API Base**: `http://[device_ip]/api`
 - **WebSocket**: `ws://[device_ip]/ws`
+- **Send message**: `GET http://[device_ip]/api/message?text=...&repeat=-1&id=1`
+- **Remove message**: `GET http://[device_ip]/api/removemessage?id=1`
 
 ### Expected Device API Response Format
 
